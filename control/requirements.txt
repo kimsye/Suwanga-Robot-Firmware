@@ -1,0 +1,6 @@
+pyserial
+feetech-servo-sdk==1.0.0
+
+# Raspberry Pi에서 wheels_safe.py, lift_control.py를 실행할 때만 필요
+# pigpio
+# gpiozero
