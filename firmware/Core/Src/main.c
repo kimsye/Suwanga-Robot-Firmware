@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "cmsis_os.h"
 #include "adc.h"
 #include "dma.h"
 #include "iwdg.h"
@@ -28,10 +29,14 @@
 /* USER CODE BEGIN Includes */
 
 #include <stdio.h>
+#include "cmsis_os.h"
+extern osSemaphoreId_t ADCConvSemaphoreHandle;   // freertos.c에서 생성
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+/* AdcPacket_t는 freertos.c에서도 쓰므로 main.h (USER CODE ET)로 이동. 아래는 원본 보존용 */
+#if 0
 #pragma pack(push, 1)   // 아래 구조체는 빈틈(패딩) 없이 꽉 채워서 저장하라는 지시
 typedef struct
 {
@@ -46,11 +51,12 @@ typedef struct
     uint16_t crc;
 } AdcPacket_t;
 #pragma pack(pop)
+#endif
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-static uint16_t Calc_CRC16(const uint8_t *data, uint16_t length); //CRC 계산 함수 추가
+uint16_t Calc_CRC16(const uint8_t *data, uint16_t length); //CRC 계산 함수 추가 (static 제거: freertos.c에서 사용)
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -75,16 +81,20 @@ uint8_t sw0_prev = 1;
 uint8_t sw1_prev = 1;
 
 
-static uint16_t seq_counter = 0;
-static uint32_t crc_integrity_fail_count = 0;   // 자체검증 실패 누적 횟수
-static volatile uint16_t adc_ind_dma_buf[5];  //  DMA가 값을 채워줄 버퍼
+// static 제거: freertos.c(StartDefaultTask)에서 extern으로 사용 (main.h 참고)
+uint16_t seq_counter = 0;
+uint32_t crc_integrity_fail_count = 0;   // 자체검증 실패 누적 횟수
+volatile uint16_t adc_ind_dma_buf[5];  //  DMA가 값을 채워줄 버퍼
+#if 0  // RTOS 전환: 완료 신호는 ADCConvSemaphore로 대체
 static volatile uint8_t adc_ind_dma_ready = 0; //  다 채워졌다는 신호
-static uint32_t adc_dma_error_count = 0;       //  DMA 에러 발생 횟수 (재시작용)
+#endif
+uint32_t adc_dma_error_count = 0;       //  DMA 에러 발생 횟수 (재시작용)
 
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
+void MX_FREERTOS_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -183,6 +193,17 @@ int main(void)
        GPIO_PIN_RESET);
   /* USER CODE END 2 */
 
+  /* Init scheduler */
+  osKernelInitialize();
+
+  /* Call init function for freertos objects (in cmsis_os2.c) */
+  MX_FREERTOS_Init();
+
+  /* Start scheduler */
+  osKernelStart();
+
+  /* We should never get here as control is now taken by the scheduler */
+
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
@@ -190,6 +211,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+#if 0  /* RTOS 전환: 아래 루프 본문은 freertos.c StartDefaultTask()로 이동. 원본 보존용 */
 	  for (uint8_t i = 0; i < 16; i++)
 	         {
 	             Read_MUX_ADC(i, &mux_adc[i]);
@@ -332,6 +354,7 @@ int main(void)
 	  HAL_Delay(10);
 
 	  HAL_IWDG_Refresh(&hiwdg);   // ← 이 줄 새로 추가  IWDG
+#endif /* RTOS 전환 */
   }
   /* USER CODE END 3 */
 }
@@ -379,7 +402,7 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
-static uint16_t Calc_CRC16(const uint8_t *data, uint16_t length)
+uint16_t Calc_CRC16(const uint8_t *data, uint16_t length)
 {
     uint16_t crc = 0xFFFF; //파이썬에서 만든 calc_crc16_ccitt()랑 완전히 똑같은 계산법
     for (uint16_t i = 0; i < length; i++)
@@ -400,7 +423,8 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
 {
     if (hadc->Instance == ADC1)
     {
-        adc_ind_dma_ready = 1;   // 다 됐다는 신호만 켜줌
+        // DMA2_Stream0 ISR(우선순위 5) 컨텍스트 → osSemaphoreRelease가 내부에서 FromISR 처리
+        osSemaphoreRelease(ADCConvSemaphoreHandle);   // 다 됐다는 신호만 보냄
     }
 }
 
@@ -415,6 +439,27 @@ void HAL_ADC_ErrorCallback(ADC_HandleTypeDef *hadc)
     }
 }
 /* USER CODE END 4 */
+
+/**
+  * @brief  Period elapsed callback in non blocking mode
+  * @note   This function is called  when TIM1 interrupt took place, inside
+  * HAL_TIM_IRQHandler(). It makes a direct call to HAL_IncTick() to increment
+  * a global variable "uwTick" used as application time base.
+  * @param  htim : TIM handle
+  * @retval None
+  */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  /* USER CODE BEGIN Callback 0 */
+
+  /* USER CODE END Callback 0 */
+  if (htim->Instance == TIM1) {
+    HAL_IncTick();
+  }
+  /* USER CODE BEGIN Callback 1 */
+
+  /* USER CODE END Callback 1 */
+}
 
 /**
   * @brief  This function is executed in case of error occurrence.
